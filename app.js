@@ -29,7 +29,59 @@ if(deleted.has(id)){
 if(Object.hasOwn(ev,'parent')&&ev.parent!==current){conflictEvents.push({id,file:f.name,action:ev.action});continue}
 if(ev.action==='delete'){byId.delete(id);deleted.add(id)}else if(Array.isArray(ev.row)&&ev.row.length>=8&&String(ev.row[0])===id){byId.set(id,ev.row)}else continue;
 latestEventById.set(id,f.name);changesById.set(id,ev)}
-rows=[...byId.values()];extraCategories=[];extraPersons=[];incomeCategoryNames=new Set(['Gehalt','Vermietung','Geschenke','Wohnung Rosenheim','Kindergeld']);const taxFiles=files.filter(f=>f['.tag']==='file'&&f.name.startsWith('verwaltung_')&&f.name.endsWith('.json')).sort((a,b)=>(a.server_modified||'').localeCompare(b.server_modified||'')||a.name.localeCompare(b.name));for(const f of taxFiles){const event=await download(f.path_lower);if(!event||!['category','person'].includes(event.kind)||!['add','rename','remove'].includes(event.action))continue;const index=event.kind==='category'?4:5,extra=event.kind==='category'?extraCategories:extraPersons,old=String(event.old||'').trim(),name=String(event.name||'').trim();if(event.action==='add'&&name&&!extra.includes(name))extra.push(name);if(event.action==='rename'&&old&&name){if(event.kind==='category'&&incomeCategoryNames.has(old)){incomeCategoryNames.delete(old);incomeCategoryNames.add(name)}for(const r of rows)if(String(r[index]).trim()===old)r[index]=name;const i=extra.indexOf(old);if(i>=0)extra.splice(i,1);if(!extra.includes(name))extra.push(name)}if(event.action==='remove'&&old){const i=extra.indexOf(old);if(i>=0)extra.splice(i,1)}}showConnected();render();status('Verbunden. '+rows.length.toLocaleString('de-DE')+' Buchungen geladen.'+(conflictEvents.length?' ACHTUNG: '+conflictEvents.length+' Bearbeitungskonflikt(e) erkannt.':''));lastSync=Date.now();}finally{syncBusy=false}}
+rows=[...byId.values()];extraCategories=[];extraPersons=[];incomeCategoryNames=new Set(['Gehalt','Vermietung','Geschenke','Wohnung Rosenheim','Kindergeld']);const taxFiles=files.filter(f=>f['.tag']==='file'&&f.name.startsWith('verwaltung_')&&f.name.endsWith('.json')).sort((a,b)=>(a.server_modified||'').localeCompare(b.server_modified||'')||a.name.localeCompare(b.name));for(const f of taxFiles){const event=await download(f.path_lower);if(!event||!['category','person'].includes(event.kind)||!['add','rename','remove'].includes(event.action))continue;const index=event.kind==='category'?4:5,extra=event.kind==='category'?extraCategories:extraPersons,old=String(event.old||'').trim(),name=String(event.name||'').trim();if(event.action==='add'&&name&&!extra.includes(name))extra.push(name);if(event.action==='rename'&&old&&name){if(event.kind==='category'&&incomeCategoryNames.has(old)){incomeCategoryNames.delete(old);incomeCategoryNames.add(name)}for(const r of rows)if(String(r[index]).trim()===old)r[index]=name;const i=extra.indexOf(old);if(i>=0)extra.splice(i,1);if(!extra.includes(name))extra.push(name)}if(event.action==='remove'&&old){const i=extra.indexOf(old);if(i>=0)extra.splice(i,1)}}showConnected();render();status('Verbunden. '+rows.length.toLocaleString('de-DE')+' Buchungen geladen.'+(conflictEvents.length?' ACHTUNG: '+conflictEvents.length+' Bearbeitungskonflikt(e) erkannt.':''));lastSync=Date.now();setTimeout(()=>createBackup(false),1500);}finally{syncBusy=false}}
+// A daily, immutable snapshot of the original history and every journal file.
+// This runs only while the web app is open, not as a background service.
+let backupBusy=false,backupLastAttempt='';
+function backupDate(){return new Date().toISOString().slice(0,10)}
+function backupName(day){return '/sicherung_'+day+'.json'}
+function isJournalFile(f){return f['.tag']==='file'&&(f.name==='historie.json'||/^(buchung_|aenderung_|verwaltung_).*\.json$/.test(f.name))}
+async function createBackup(manual=false){
+ if(!token||backupBusy)return;
+ const day=backupDate();
+ if(!manual&&backupLastAttempt===day)return;
+ backupBusy=true;
+ try{
+  const files=await list();
+  if(files.some(f=>f['.tag']==='file'&&f.name==='sicherung_'+day+'.json')){
+   backupLastAttempt=day;
+   if(manual)status('Eine Sicherung für heute ist bereits in Dropbox vorhanden.');
+   return;
+  }
+  const sourceFiles=files.filter(isJournalFile).sort((a,b)=>a.name.localeCompare(b.name));
+  if(!sourceFiles.some(f=>f.name==='historie.json'))throw Error('historie.json fehlt. Sicherung wurde nicht erstellt.');
+  const contents=[];
+  for(const f of sourceFiles){
+   const value=await download(f.path_lower);
+   if(value===null)throw Error('Quelldatei nicht lesbar: '+f.name);
+   contents.push({name:f.name,rev:f.rev,content:value});
+  }
+  // Detect changes while copying, so a partial/inconsistent snapshot is not accepted.
+  const after=await list();
+  if(signature(after)!==signature(files))throw Error('Daten wurden während der Sicherung geändert. Bitte erneut versuchen.');
+  const snapshot={format:'weigoldt-backup-v1',createdAt:new Date().toISOString(),sourceFiles:contents};
+  try{await upload(backupName(day),snapshot)}catch(e){
+   // Another device may have completed today's backup in parallel.
+   if(!String(e).includes('409'))throw e;
+   const existing=await list();
+   if(!existing.some(f=>f.name==='sicherung_'+day+'.json'))throw e;
+  }
+  backupLastAttempt=day;
+  if(manual)status('Sicherung vom '+day+' erfolgreich in Dropbox gespeichert ('+contents.length+' Quelldateien).');
+ }catch(e){
+  status('Datensicherung fehlgeschlagen: '+e.message+' Bitte CSV zusätzlich exportieren.');
+ }finally{backupBusy=false}
+}
+function addBackupButton(){
+ const settings=$('settings');if(!settings||$('backupNow'))return;
+ const card=document.createElement('div');card.className='card';
+ const heading=document.createElement('h2');heading.textContent='Automatische Datensicherung';
+ const p=document.createElement('p');p.textContent='Einmal täglich beim Öffnen der App wird eine unveränderliche Sicherung aller Buchungs- und Änderungsdateien in Dropbox angelegt. Die App muss dazu geöffnet und mit Dropbox verbunden sein.';
+ const b=document.createElement('button');b.type='button';b.id='backupNow';b.className='btn alt';b.textContent='Jetzt sichern';b.addEventListener('click',()=>createBackup(true));
+ const note=document.createElement('p');note.className='muted';note.textContent='Sicherungen heißen sicherung_JJJJ-MM-TT.json. Wiederherstellung erfolgt noch nicht automatisch. Bitte weiterhin regelmäßig CSV exportieren und extern aufbewahren.';
+ card.append(heading,p,b,note);settings.prepend(card);
+}
+addBackupButton();
 function signature(files){return files.filter(f=>f['.tag']==='file'&&(f.name==='historie.json'||f.name.startsWith('buchung_')||f.name.startsWith('aenderung_')||f.name.startsWith('verwaltung_'))).map(f=>f.name+':'+(f.rev||'')).sort().join('|')}
 async function checkUpdates(){if(!token||syncBusy||document.visibilityState!=='visible')return;syncBusy=true;try{const files=await list();const current=signature(files);syncBusy=false;if(current!==lastSignature){if(editingId||document.activeElement?.closest('#entry')){status('Neue Dropbox-Daten vorhanden. Bitte Bearbeitung abschließen und unter Einstellungen aktualisieren.');return}await load()}else{lastSync=Date.now()}}catch(e){status('Automatische Aktualisierung fehlgeschlagen: '+e.message)}finally{syncBusy=false}}
 setInterval(checkUpdates,120000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-lastSync>30000)checkUpdates()});
