@@ -19,8 +19,14 @@ async function load(){if(syncBusy)return;syncBusy=true;try{status('Dropbox-Daten
 for(const f of changes){const item=await download(f.path_lower);if(item&&Array.isArray(item.row)&&item.row.length>=8)originals.push(item.row)}
 const byId=new Map(originals.map(r=>[String(r[0]),r]));changesById=new Map();latestEventById=new Map();conflictEvents=[];const deleted=new Set();
 for(const f of events){const ev=await download(f.path_lower);if(!ev||!['edit','delete'].includes(ev.action)||!Object.hasOwn(ev,'target'))continue;const id=String(ev.target),current=latestEventById.get(id)||null;if(!byId.has(id)&&!deleted.has(id))continue;
+// A repeated deletion is idempotent: the target is already absent.
+// Ignore it before checking the parent pointer; do not modify Dropbox files.
+if(deleted.has(id)){
+  if(ev.action==='delete')continue;
+  conflictEvents.push({id,file:f.name,action:ev.action});
+  continue;
+}
 if(Object.hasOwn(ev,'parent')&&ev.parent!==current){conflictEvents.push({id,file:f.name,action:ev.action});continue}
-if(deleted.has(id)){conflictEvents.push({id,file:f.name,action:ev.action});continue}
 if(ev.action==='delete'){byId.delete(id);deleted.add(id)}else if(Array.isArray(ev.row)&&ev.row.length>=8&&String(ev.row[0])===id){byId.set(id,ev.row)}else continue;
 latestEventById.set(id,f.name);changesById.set(id,ev)}
 rows=[...byId.values()];extraCategories=[];extraPersons=[];incomeCategoryNames=new Set(['Gehalt','Vermietung','Geschenke','Wohnung Rosenheim','Kindergeld']);const taxFiles=files.filter(f=>f['.tag']==='file'&&f.name.startsWith('verwaltung_')&&f.name.endsWith('.json')).sort((a,b)=>(a.server_modified||'').localeCompare(b.server_modified||'')||a.name.localeCompare(b.name));for(const f of taxFiles){const event=await download(f.path_lower);if(!event||!['category','person'].includes(event.kind)||!['add','rename','remove'].includes(event.action))continue;const index=event.kind==='category'?4:5,extra=event.kind==='category'?extraCategories:extraPersons,old=String(event.old||'').trim(),name=String(event.name||'').trim();if(event.action==='add'&&name&&!extra.includes(name))extra.push(name);if(event.action==='rename'&&old&&name){if(event.kind==='category'&&incomeCategoryNames.has(old)){incomeCategoryNames.delete(old);incomeCategoryNames.add(name)}for(const r of rows)if(String(r[index]).trim()===old)r[index]=name;const i=extra.indexOf(old);if(i>=0)extra.splice(i,1);if(!extra.includes(name))extra.push(name)}if(event.action==='remove'&&old){const i=extra.indexOf(old);if(i>=0)extra.splice(i,1)}}showConnected();render();status('Verbunden. '+rows.length.toLocaleString('de-DE')+' Buchungen geladen.'+(conflictEvents.length?' ACHTUNG: '+conflictEvents.length+' Bearbeitungskonflikt(e) erkannt.':''));lastSync=Date.now();}finally{syncBusy=false}}
