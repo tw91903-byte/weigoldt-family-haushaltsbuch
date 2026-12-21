@@ -159,6 +159,38 @@ addBackupButton();
             const a=document.createElement('a');a.textContent='Geprüfte Sicherung herunterladen';a.className='btn alt';
             const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.href=url;a.download=f.name;
             a.addEventListener('click',()=>setTimeout(()=>URL.revokeObjectURL(url),60000),{once:true});details.append(a);
+              const stage=document.createElement('button');stage.type='button';stage.className='btn alt';stage.textContent='Wiederherstellung sicher testen';
+              const stageInfo=document.createElement('p');stageInfo.className='muted';stageInfo.textContent='Testet die Wiederherstellung in einer getrennten Dropbox-Testdatei. Eure aktuellen Buchungen bleiben unverändert.';
+              stage.addEventListener('click',async()=>{
+                if(conflicts>0){stageInfo.textContent='Test abgebrochen: Die Sicherung enthält mögliche Konflikte.';return}
+                if(!confirm('Test-Wiederherstellung vorbereiten? Die aktiven Buchungen bleiben unverändert.'))return;
+                if(prompt('Zur Bestätigung WIEDERHERSTELLEN eingeben:')!=='WIEDERHERSTELLEN'){stageInfo.textContent='Abgebrochen: Bestätigung fehlt.';return}
+                stage.disabled=true;stageInfo.textContent='Sicherheitskopie und Testdatei werden erstellt …';
+                try{
+                  const before=await list(),beforeSignature=signature(before);
+                  if(beforeSignature!==lastSignature)throw Error('Dropbox-Daten haben sich geändert. Bitte erst aktualisieren.');
+                  const sources=before.filter(isJournalFile).sort((a,b)=>a.name.localeCompare(b.name));
+                  if(!sources.some(x=>x.name==='historie.json'))throw Error('Aktuelle Historie fehlt.');
+                  const saved=[];
+                  for(const f of sources){const value=await download(f.path_lower);saved.push({name:f.name,rev:f.rev,content:value})}
+                  if(signature(await list())!==beforeSignature)throw Error('Während der Sicherung wurden Daten geändert.');
+                  const currentBackup={format:'weigoldt-backup-v1',createdAt:new Date().toISOString(),sourceFiles:saved};
+                  const id=crypto.randomUUID();
+                  const backupPath='/vor_wiederherstellung_'+id+'.json';
+                  await upload(backupPath,currentBackup);
+                  const checkBackup=await download(backupPath);
+                  if(!checkBackup||checkBackup.sourceFiles?.length!==saved.length)throw Error('Sicherheitskopie konnte nicht geprüft werden.');
+                  const stagePath='/wiederherstellung_test_'+id+'.json';
+                  await upload(stagePath,{format:'weigoldt-restore-test-v1',createdAt:new Date().toISOString(),sourceBackup:f.name,selectedBackup:data,activeBackup:backupPath,previewCount:restored.size});
+                  const test=await download(stagePath);
+                  if(!test||test.format!=='weigoldt-restore-test-v1'||test.previewCount!==restored.size)throw Error('Testdatei konnte nicht verifiziert werden.');
+                  if(signature(await list())!==beforeSignature)throw Error('Aktive Buchungen wurden zwischenzeitlich geändert. Bitte prüfen.');
+                  stageInfo.textContent='Test erfolgreich: Sicherheitskopie und getrennte Testdatei in Dropbox geprüft. Die aktive Historie wurde nicht überschrieben.';
+                }catch(err){stageInfo.textContent='Test fehlgeschlagen: '+err.message+' Aktive Buchungen wurden von dieser Funktion nicht überschrieben.'}
+                finally{stage.disabled=false}
+              });
+              details.append(stage,stageInfo);
+
           }catch(e){details.textContent='Prüfung fehlgeschlagen: '+e.message}finally{inspect.disabled=false}});
           line.append(label,inspect,details);result.append(line);
         }
