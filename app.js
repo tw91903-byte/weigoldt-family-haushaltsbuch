@@ -3,7 +3,26 @@ const $=id=>document.getElementById(id),ROOT='',DATA='/historie.json',KEY='wf_ap
 let token='',rows=[],page='dashboard',editingId=null,changesById=new Map(),extraCategories=[],extraPersons=[],incomeCategoryNames=new Set(['Gehalt','Vermietung','Geschenke','Wohnung Rosenheim','Kindergeld']),syncBusy=false,lastSignature='',lastSync=0,latestEventById=new Map(),conflictEvents=[];
 const eur=c=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(c/100),sum=a=>a.reduce((s,r)=>s+Math.abs(r[3]),0);
 const safe=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const status=s=>{$('notice').textContent=s};
+const status=s=>{const el=$('notice');if(!el)return;el.textContent=s;el.dataset.state=/fehlgeschlagen|Konflikt|ACHTUNG|nicht gefunden|Fehler|abgelaufen/i.test(s)?'error':/geladen|gespeichert|erfolgreich|Verbunden/i.test(s)?'ok':'busy';};
+  function improveDropboxStatus(){
+    const el=$('notice'),main=$('main'),connect=$('connect');if(!el||!main||!connect)return;
+    const style=document.createElement('style');
+    style.textContent=`#wfDropboxStatus{position:sticky;top:0;z-index:2147483000;max-width:100%;padding:4px 8px;background:var(--bg,#f8fafc)}#notice.wf-status{display:flex!important;align-items:center;gap:8px;min-height:32px;padding:6px 12px!important;margin:0!important;border-radius:12px!important;background:#eff6ff!important;color:#27547d!important;border:1px solid #dceafa!important;font-size:12px!important;line-height:1.4!important;box-shadow:0 2px 8px #16395c10!important}#notice.wf-status:before{content:'●';font-size:10px;color:#4489c9}#notice.wf-status[data-state=ok]{background:#ecfdf5!important;border-color:#b9e8d2!important;color:#166047!important}#notice.wf-status[data-state=ok]:before{color:#19986a}#notice.wf-status[data-state=error]{background:#fff1f2!important;border-color:#fecdd3!important;color:#9f1239!important}#notice.wf-status[data-state=error]:before{color:#e11d48}`;
+    document.head.append(style);el.classList.add('wf-status');el.setAttribute('role','status');el.setAttribute('aria-live','polite');
+    const holder=document.createElement('div');holder.id='wfDropboxStatus';main.parentNode.insertBefore(holder,main);
+    function place(){if(connect.classList.contains('hidden')){holder.hidden=false;holder.append(el)}else{holder.hidden=true;connect.prepend(el)}}
+    new MutationObserver(place).observe(connect,{attributes:true,attributeFilter:['class']});place();
+  }
+  improveDropboxStatus();
+  function reorderEntryFields(){
+    const note=$('note'),person=$('person');if(!note||!person)return;
+    const noteField=note.closest('.field')||note.parentElement;
+    const personField=person.closest('.field')||person.parentElement;
+    if(noteField&&personField&&noteField!==personField&&personField.parentElement){
+      personField.parentElement.insertBefore(noteField,personField);
+    }
+  }
+  reorderEntryFields();
 const uri=location.origin+location.pathname;
 $('key').value=localStorage.getItem(KEY)||'';
 const base64=a=>btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -82,6 +101,41 @@ function addBackupButton(){
  card.append(heading,p,b,note);settings.prepend(card);
 }
 addBackupButton();
+  function addRestorePreview(){
+    const settings=$('settings');if(!settings||$('backupInspect'))return;
+    const card=document.createElement('section');card.className='card';
+    const title=document.createElement('h2');title.textContent='Sicherung prüfen';
+    const info=document.createElement('p');info.textContent='Vorhandene Dropbox-Sicherungen ansehen und eine Kopie herunterladen. Es werden keine Buchungen überschrieben.';
+    const button=document.createElement('button');button.type='button';button.id='backupInspect';button.className='btn alt';button.textContent='Sicherungen anzeigen';
+    const result=document.createElement('div');result.id='backupInspectResults';result.setAttribute('aria-live','polite');
+    button.addEventListener('click',async()=>{
+      if(!token){result.textContent='Bitte zuerst mit Dropbox verbinden.';return}
+      button.disabled=true;result.textContent='Sicherungen werden gesucht …';
+      try{
+        const files=(await list()).filter(f=>f['.tag']==='file'&&/^sicherung_\d{4}-\d{2}-\d{2}\.json$/.test(f.name)).sort((a,b)=>b.name.localeCompare(a.name));
+        result.replaceChildren();if(!files.length){result.textContent='Keine Sicherungen gefunden.';return}
+        for(const f of files){
+          const line=document.createElement('div');line.style.cssText='padding:10px 0;border-bottom:1px solid #e5e7eb';
+          const label=document.createElement('strong');label.textContent=f.name+' ';
+          const inspect=document.createElement('button');inspect.type='button';inspect.className='btn alt';inspect.textContent='Prüfen / herunterladen';
+          const details=document.createElement('div');details.className='muted';
+          inspect.addEventListener('click',async()=>{inspect.disabled=true;details.textContent='Sicherung wird geprüft …';try{
+            const data=await download(f.path_lower);
+            if(!data||data.format!=='weigoldt-backup-v1'||!Array.isArray(data.sourceFiles)||!data.sourceFiles.some(x=>x.name==='historie.json'&&Array.isArray(x.content?.rows)))throw Error('Sicherungsformat oder Historie ungültig');
+            const names=data.sourceFiles.map(x=>x.name);if(new Set(names).size!==names.length||data.sourceFiles.some(x=>!x.name||!Object.hasOwn(x,'content')))throw Error('Unvollständige Dateiliste');
+            const count=data.sourceFiles.find(x=>x.name==='historie.json').content.rows.length;
+            details.textContent=`Erstellt: ${data.createdAt||'unbekannt'} · ${count.toLocaleString('de-DE')} historische Buchungen · ${names.length} Quelldateien. `;
+            const a=document.createElement('a');a.textContent='Geprüfte Sicherung herunterladen';a.className='btn alt';
+            const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.href=url;a.download=f.name;
+            a.addEventListener('click',()=>setTimeout(()=>URL.revokeObjectURL(url),60000),{once:true});details.append(a);
+          }catch(e){details.textContent='Prüfung fehlgeschlagen: '+e.message}finally{inspect.disabled=false}});
+          line.append(label,inspect,details);result.append(line);
+        }
+      }catch(e){result.textContent='Sicherungen konnten nicht geladen werden: '+e.message}finally{button.disabled=false}
+    });
+    card.append(title,info,button,result);settings.prepend(card);
+  }
+  addRestorePreview();
 function signature(files){return files.filter(f=>f['.tag']==='file'&&(f.name==='historie.json'||f.name.startsWith('buchung_')||f.name.startsWith('aenderung_')||f.name.startsWith('verwaltung_'))).map(f=>f.name+':'+(f.rev||'')).sort().join('|')}
 async function checkUpdates(){if(!token||syncBusy||document.visibilityState!=='visible')return;syncBusy=true;try{const files=await list();const current=signature(files);syncBusy=false;if(current!==lastSignature){if(editingId||document.activeElement?.closest('#entry')){status('Neue Dropbox-Daten vorhanden. Bitte Bearbeitung abschließen und unter Einstellungen aktualisieren.');return}await load()}else{lastSync=Date.now()}}catch(e){status('Automatische Aktualisierung fehlgeschlagen: '+e.message)}finally{syncBusy=false}}
 setInterval(checkUpdates,120000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-lastSync>30000)checkUpdates()});
