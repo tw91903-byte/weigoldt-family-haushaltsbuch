@@ -190,6 +190,27 @@ addBackupButton();
                 finally{stage.disabled=false}
               });
               details.append(stage,stageInfo);
+              const merge=document.createElement('button');merge.type='button';merge.className='btn alt';merge.textContent='Zusammengeführte Sicherung herunterladen';
+              const mergeInfo=document.createElement('p');mergeInfo.className='muted';mergeInfo.textContent='Erstellt eine separate JSON-Datei mit aktuellen und gesicherten Quelldateien. Es werden keine aktiven Dropbox-Dateien geändert.';
+              merge.addEventListener('click',async()=>{
+                merge.disabled=true;mergeInfo.textContent='Aktuelle Quelldateien werden verglichen …';
+                try{
+                  if(conflicts)throw Error('Sicherung enthält mögliche Konflikte.');
+                  const before=await list(),sig=signature(before);if(sig!==lastSignature)throw Error('Dropbox-Daten haben sich geändert. Bitte aktualisieren.');
+                  const existing=before.filter(isJournalFile).sort((a,b)=>a.name.localeCompare(b.name));
+                  const merged=new Map();
+                  for(const x of data.sourceFiles){if(!isJournalFile({'.tag':'file',name:x.name})||!x.content)throw Error('Ungültige Quelldatei in Sicherung: '+x.name);merged.set(x.name,x)}
+                  let currentCount=0,backupOnly=merged.size;
+                  for(const f of existing){const content=await download(f.path_lower);if(content===null)throw Error('Quelldatei nicht lesbar: '+f.name);const previous=merged.get(f.name);if(previous&&JSON.stringify(previous.content)!==JSON.stringify(content)){throw Error('Abweichender Inhalt bei gleicher Datei: '+f.name+'; manuelle Prüfung nötig.')}if(previous)backupOnly--;merged.set(f.name,{name:f.name,rev:f.rev,content});currentCount++}
+                  if(signature(await list())!==sig)throw Error('Daten während des Vergleichs geändert.');
+                  const out={format:'weigoldt-backup-v1',createdAt:new Date().toISOString(),sourceFiles:[...merged.values()].sort((a,b)=>a.name.localeCompare(b.name))};
+                  const blob=new Blob([JSON.stringify(out)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='Weigoldt_Zusammengefuehrte_Sicherung.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+                  mergeInfo.textContent=`Zusammengeführte Sicherung heruntergeladen: ${currentCount} aktuelle Quelldateien und ${backupOnly} nur in der Sicherung vorhandene Dateien. Bitte mit dem separaten Prüfprogramm kontrollieren. Keine Dropbox-Buchungen verändert.`;
+                }catch(e){mergeInfo.textContent='Zusammenführung abgebrochen: '+e.message}
+                finally{merge.disabled=false}
+              });
+              details.append(merge,mergeInfo);
+
 
           }catch(e){details.textContent='Prüfung fehlgeschlagen: '+e.message}finally{inspect.disabled=false}});
           line.append(label,inspect,details);result.append(line);
