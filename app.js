@@ -105,7 +105,7 @@ addBackupButton();
     const settings=$('settings');if(!settings||$('backupInspect'))return;
     const card=document.createElement('section');card.className='card';
     const title=document.createElement('h2');title.textContent='Sicherung prüfen';
-    const info=document.createElement('p');info.textContent='Vorhandene Dropbox-Sicherungen ansehen und eine Kopie herunterladen. Es werden keine Buchungen überschrieben.';
+    const info=document.createElement('p');info.textContent='Vorhandene Sicherungen prüfen, testweise im Speicher rekonstruieren und herunterladen. Es werden keine Buchungen in Dropbox verändert. Die Simulation ist noch keine echte Wiederherstellung.';
     const button=document.createElement('button');button.type='button';button.id='backupInspect';button.className='btn alt';button.textContent='Sicherungen anzeigen';
     const result=document.createElement('div');result.id='backupInspectResults';result.setAttribute('aria-live','polite');
     button.addEventListener('click',async()=>{
@@ -124,7 +124,23 @@ addBackupButton();
             if(!data||data.format!=='weigoldt-backup-v1'||!Array.isArray(data.sourceFiles)||!data.sourceFiles.some(x=>x.name==='historie.json'&&Array.isArray(x.content?.rows)))throw Error('Sicherungsformat oder Historie ungültig');
             const names=data.sourceFiles.map(x=>x.name);if(new Set(names).size!==names.length||data.sourceFiles.some(x=>!x.name||!Object.hasOwn(x,'content')))throw Error('Unvollständige Dateiliste');
             const count=data.sourceFiles.find(x=>x.name==='historie.json').content.rows.length;
-            details.textContent=`Erstellt: ${data.createdAt||'unbekannt'} · ${count.toLocaleString('de-DE')} historische Buchungen · ${names.length} Quelldateien. `;
+              // Test restoration only: replay snapshot in memory, never write to Dropbox.
+              const restored=new Map(data.sourceFiles.find(x=>x.name==='historie.json').content.rows.map(r=>[String(r[0]),r]));
+              const additions=data.sourceFiles.filter(x=>/^buchung_.*\.json$/.test(x.name));
+              for(const x of additions){const r=x.content?.row;if(Array.isArray(r)&&r.length>=8)restored.set(String(r[0]),r)}
+              const edits=data.sourceFiles.filter(x=>/^aenderung_.*\.json$/.test(x.name)).sort((a,b)=>String(a.content?.at||'').localeCompare(String(b.content?.at||''))||a.name.localeCompare(b.name));
+              const parents=new Map(),removed=new Set();let conflicts=0;
+              for(const x of edits){const ev=x.content,id=String(ev?.target||'');if(!restored.has(id)&&!removed.has(id))continue;
+                if(removed.has(id)){if(ev.action!=='delete')conflicts++;continue}
+                if(Object.hasOwn(ev,'parent')&&ev.parent!==(parents.get(id)||null)){conflicts++;continue}
+                if(ev.action==='delete'){restored.delete(id);removed.add(id)}
+                else if(ev.action==='edit'&&Array.isArray(ev.row)&&String(ev.row[0])===id)restored.set(id,ev.row);
+                else continue;
+                parents.set(id,x.name);
+              }
+              const liveCount=rows.length;
+
+            details.textContent=`Test-Wiederherstellung (ohne Dropbox-Änderung): ${restored.size.toLocaleString('de-DE')} Buchungen in der Sicherung, aktuell ${liveCount.toLocaleString('de-DE')}. ${conflicts} mögliche Konflikte bei der Simulation. Erstellt: ${data.createdAt||'unbekannt'} · ${count.toLocaleString('de-DE')} historische Buchungen · ${names.length} Quelldateien. `;
             const a=document.createElement('a');a.textContent='Geprüfte Sicherung herunterladen';a.className='btn alt';
             const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.href=url;a.download=f.name;
             a.addEventListener('click',()=>setTimeout(()=>URL.revokeObjectURL(url),60000),{once:true});details.append(a);
