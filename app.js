@@ -293,4 +293,23 @@ $('logout').addEventListener('click',()=>{token='';sessionStorage.removeItem('wf
 $('export').addEventListener('click',()=>{const quote=s=>'"'+String(s??'').replaceAll('"','""')+'"';const csv='Datum;Art;Betrag;Kategorie;Person;Notiz\r\n'+rows.map(r=>[r[1],r[2],(r[3]/100).toFixed(2).replace('.',','),r[4],r[5],r[7]].map(quote).join(';')).join('\r\n');const u=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=u;a.download='Weigoldt_Haushaltsbuch_Export.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)});
 previewCache().finally(()=>authorize().then(()=>token?load().catch(e=>{status('Offline-Vorschau: '+e.message);$('connect').classList.remove('hidden')}):status('Bitte mit Dropbox verbinden.')).catch(e=>status(e.message)));
 
-(function(){const btn=document.createElement('button');btn.type='button';btn.textContent='Dropbox-Anmeldung anzeigen';btn.className='btn';btn.style.cssText='position:fixed;bottom:8px;right:8px;z-index:999999;font-size:12px;padding:6px 10px';btn.onclick=()=>{$('connect').classList.remove('hidden');$('key').focus()};document.body.append(btn)})();
+(function moveDropboxLoginToSettings(){
+  const settings=$('settings'), connect=$('connect');
+  if(!settings||!connect)return;
+  const section=document.createElement('section');
+  section.className='card';
+  section.style.cssText='margin:16px 0;max-width:100%;box-sizing:border-box';
+  const title=document.createElement('h3');title.textContent='Dropbox-Verbindung';
+  const btn=document.createElement('button');btn.type='button';btn.className='btn alt';
+  btn.textContent='Dropbox-Anmeldung anzeigen';
+  const slot=document.createElement('div');slot.style.cssText='max-width:100%;overflow-wrap:anywhere';
+  section.append(title,btn,slot);
+  settings.append(section);
+  btn.addEventListener('click',()=>{
+    slot.append(connect);
+    connect.classList.remove('hidden');
+    connect.style.cssText='position:static;inset:auto;transform:none;width:100%;max-width:100%;box-sizing:border-box;margin:12px 0;z-index:auto';
+    connect.scrollIntoView({block:'nearest',behavior:'smooth'});
+    const key=$('key');if(key)key.focus({preventScroll:true});
+  });
+})();
